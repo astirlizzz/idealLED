@@ -2,6 +2,7 @@ import logging
 from typing import Any, Optional, Tuple
 
 from .idealled import IDEALLEDInstance
+from .garland import CHASE, PRESETS, STREAMED
 from .const import DOMAIN, STYLES_TYPE2
 from .vol_compat import vol
 
@@ -336,6 +337,8 @@ class IDEALLEDLight(LightEntity, RestoreEntity):
             # turn_on always sends, as HA may be wrong even then.
             if not self.is_on or not kwargs or self._instance.state_source != "command":
                 await self._instance.turn_on()
+            if not kwargs:
+                self._instance.resume_garland()
                 
             if ATTR_BRIGHTNESS in kwargs and len(kwargs) == 1:
                 # Only brightness changed
@@ -360,7 +363,11 @@ class IDEALLEDLight(LightEntity, RestoreEntity):
 
             if ATTR_EFFECT in kwargs:
                 self._effect = kwargs[ATTR_EFFECT]
-                bri = kwargs[ATTR_BRIGHTNESS] if ATTR_BRIGHTNESS in kwargs else self._instance._brightness
+                preset = self._effect in PRESETS and self._instance.supports_strip
+                bri = kwargs.get(ATTR_BRIGHTNESS, 128 if preset else self._instance._brightness)
+                if preset:
+                    self._instance._effect_speed = 2 if self._effect == CHASE else 50
+                    self._instance.speed_local_callback()
                 await self._instance.set_effect(kwargs[ATTR_EFFECT], bri)
         self._instance.gallery_continue()
         self.async_write_ha_state()
@@ -416,7 +423,10 @@ class IDEALLEDLight(LightEntity, RestoreEntity):
     @property
     def extra_restore_state_data(self) -> RestoredExtraData:
         # The controller keeps being part of a longer strip (strip_device.py)
-        return RestoredExtraData({"joined": self._instance._joined})
+        data = {"joined": self._instance._joined}
+        if self._instance.effect in PRESETS:
+            data.update(garland=self._instance.effect, level=self._instance.brightness)
+        return RestoredExtraData(data)
 
     async def _async_restore(self) -> None:
         """A restart of Home Assistant does not touch the light: it is on if it was.
@@ -426,7 +436,21 @@ class IDEALLEDLight(LightEntity, RestoreEntity):
         """
         instance = self._instance
         last = await self.async_get_last_state()
-        if last is None or last.state != "on" or instance.state_source is not None:
+        if last is None or instance.state_source is not None:
+            return
+        if instance.supports_strip and last.state in ("on", "off"):
+            extra = await self.async_get_last_extra_data()
+            saved = extra.as_dict() if extra else {}
+            preset = saved.get("garland")
+            if preset in PRESETS:
+                instance._effect = preset
+                instance._color_mode = ColorMode.BRIGHTNESS
+                instance._brightness = saved.get("level") or 128
+                instance._set_state(last.state == "on", "restored")
+                if last.state == "on" and preset in STREAMED:
+                    instance.resume_garland()
+                return
+        if last.state != "on":
             return
         instance._set_state(True, "restored")
         if last.attributes.get(ATTR_BRIGHTNESS):

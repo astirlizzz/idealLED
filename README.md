@@ -1,5 +1,35 @@
 # iDeal LED control
 
+## Garland presets for Home Assistant
+
+This fork of [8none1/idealLED](https://github.com/8none1/idealLED) adds four
+choices to the main light's effect list for TYPE2 controllers. Install
+`astirlizzz/idealLED` as a custom integration in Marketplace or HACS, restart
+Home Assistant, and add iDeal LED. It shares the `ideal_led` domain with the
+upstream integration. Install only one of the two implementations.
+
+| Effect in the light menu | Behaviour | Requires an ongoing BLE connection |
+| --- | --- | --- |
+| Бегущие огоньки | Seven colours, MULT 7, direction 1, speed 2 | No |
+| Плавный перелив | All LEDs follow a single hue, one minute per revolution | Yes |
+| Спектр делимости | LED n encodes the powers of 2, 3 and 5 in n as RGB | No |
+| Спектр делимости · сдвиг | The same picture advances by one whole LED every 1.5 seconds | Yes |
+
+Choose an effect with `light.turn_on`. The initial brightness is 50% unless
+the call specifies brightness. The speed number adjusts the running lights,
+hue sweep and picture shift. Streaming takes place on the HA server. Actual
+timing depends on the Bluetooth adapter or proxy. Each update waits for the
+controller, so a slow link cannot build up a backlog. Turning the light off,
+choosing another effect or unloading the integration stops the stream.
+
+The app and HA cannot read back the current effect. The picture uses the LED
+count in the Bluetooth advert or the existing pixel painting option. Check
+that count if the pattern is truncated. Use an active proxy with a large
+enough MTU for the seven-colour palette. The new modes require controllers
+that acknowledge SGLS, MULT and bulk drawing respectively.
+
+## Upstream documentation
+
 ![image](https://github.com/8none1/idealLED/assets/6552931/c5fcd8fc-440a-48dd-abe4-d6fdd2e4a422)
 
 > **New in 0.1.0: pixel painting 🎄**  Paint your lights one LED at a time from a dashboard card, with breathe and flash on each LED.  It's in the latest release, [v0.1.0](https://github.com/8none1/idealLED/releases/tag/v0.1.0), together with everything this page says is new in 0.1.0.  See [Pixel painting](#pixel-painting) below.

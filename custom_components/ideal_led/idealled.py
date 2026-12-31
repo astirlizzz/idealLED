@@ -63,6 +63,7 @@ from .paint_device import PaintMixin
 from .gallery import GALLERY_EFFECTS
 from .gallery_device import RESTARTING_COMMANDS, GalleryMixin
 from .strip_device import StripMixin
+from .garland import GarlandMixin, PRESETS
 
 LOGGER = logging.getLogger(__name__)
 
@@ -325,7 +326,7 @@ def retry_bluetooth_connection_error(func: WrapFuncType) -> WrapFuncType:
     return cast(WrapFuncType, _async_wrap_retry_bluetooth_connection_error)
 
 
-class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
+class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin, GarlandMixin):
     def __init__(self, address, delay: int, fw_version: str, hass, settle: float = 3, gamma: float = 1.0, entry_id: str | None = None, command_set: str = COMMAND_SET_AUTO, paint_led_count: int = 0) -> None:
         # Config entry that owns the device; None for the config flow's instance
         self._entry_id = entry_id
@@ -401,6 +402,7 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
         # Moving effects (gallery_device.py)
         self._init_gallery()
         self._init_strip()
+        self._init_garland()
 
         LOGGER.debug(
             f"Model information for device {self.name} : ModelNo {self._model}. MAC: {self._mac}. Delay: {self._delay}"
@@ -1048,6 +1050,7 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
         effects = [EFFECT_OFF] + list(self._effect_ids())
         if self._command_type == "TYPE2":
             effects += list(STYLES_TYPE2)
+            effects += PRESETS
         # "Picture" shows the painted picture again; listed once there is one
         if self.supports_paint and (self._paint_pixels or self.picture_showing):
             effects.append(PAINT_EFFECT)
@@ -1145,6 +1148,7 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
     async def set_rgb_color(
         self, hs_col: Tuple[int, int], brightness: int | None = None
     ):
+        self.halt_garland()
         self.refresh_command_type()
         if None in hs_col and self._hs_color is not None:
             hs_col = self._hs_color
@@ -1233,6 +1237,10 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
         self.refresh_command_type()
         if brightness is NotImplemented or brightness is None:
             brightness = self._brightness if self._brightness is not None else 255
+        if self.supports_strip and effect in PRESETS:
+            await self._set_garland(effect, brightness)
+            return
+        self.halt_garland()
         self._brightness = brightness
 
         if effect == EFFECT_OFF:
@@ -1309,7 +1317,7 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
             await self._write_mult(effect_id, brightness)
         self._notify_update()
 
-    async def _write_mult(self, effect_id: int, brightness: int):
+    async def _write_mult(self, effect_id: int, brightness: int, *, direction: int = 0):
         """TYPE2 MULT and its colour list, as the app sends them.
 
         smartlights MutilColorAgreement.sendMutilColor:
@@ -1320,7 +1328,7 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
         pct = self._type2_pct(brightness)
         packet = bytearray(COMMAND_BYTES["TYPE2"]["effects_bytes"])
         packet[5] = effect_id
-        packet[6] = 0
+        packet[6] = direction
         packet[7] = 100
         packet[8] = max(0, min(100, self._effect_speed))
         packet[9] = len((self.effect_colours or EFFECT_PALETTE_TYPE2))
@@ -1330,11 +1338,16 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
             self.name, effect_id, packet[8], pct, bytearray_to_hex_format(packet),
         )
         ack = self._expect_ack("MULTOK", b"MULTOK")
-        await self._write(packet)
-        await self._wait_ack(ack)
-        await self.write_colour_data_type2(pct)
+        try:
+            await self._write(packet)
+            if not await self._wait_ack(ack) and direction:
+                raise HomeAssistantError("No confirmation for the running lights")
+        finally:
+            if ack in self._ack_waiters:
+                self._ack_waiters.remove(ack)
+        await self.write_colour_data_type2(pct, require_complete=bool(direction))
 
-    async def write_colour_data_type2(self, pct: int):
+    async def write_colour_data_type2(self, pct: int, *, require_complete=False):
         """The TYPE2 effect colour list (smartlights MutilColorAgreement.getSendData).
 
         The colours, scaled by brightness, are split into frames of 96 data
@@ -1350,7 +1363,7 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
             data += bytes(int(c * pct / 100) for c in colour)
         reported_mtu = getattr(self._client, "mtu_size", None)
         mtu = reported_mtu or 23
-        chunk = TYPE2_FRAME_DATA_LARGE if mtu >= 100 else TYPE2_FRAME_DATA_SMALL
+        chunk = TYPE2_FRAME_DATA_LARGE if mtu >= 101 else TYPE2_FRAME_DATA_SMALL
         frames = [data[i:i + chunk] for i in range(0, len(data), chunk)]
         for index, part in enumerate(frames):
             frame = bytearray([len(part) + 1, index]) + part
@@ -1367,11 +1380,16 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
                 "%s: colour list frame %s/%s (MTU %s, reported %r): %s",
                 self.name, index + 1, len(frames), mtu, reported_mtu, bytearray_to_hex_format(frame),
             )
-            await self._write_colour_data(frame)
-            await self._wait_ack(ack)
-            finished = done[2].is_set()
-            if done in self._ack_waiters:
-                self._ack_waiters.remove(done)
+            try:
+                await self._write_colour_data(frame)
+                accepted = await self._wait_ack(ack)
+                finished = done[2].is_set()
+                if require_complete and (not accepted or finished != (index == len(frames) - 1)):
+                    raise HomeAssistantError("Incomplete seven-colour palette, check the BLE proxy MTU")
+            finally:
+                for waiter in (ack, done):
+                    if waiter in self._ack_waiters:
+                        self._ack_waiters.remove(waiter)
             if finished and index < len(frames) - 1:
                 LOGGER.debug("%s: MULTCPOK after frame %s, not sending the rest, as the app does", self.name, index + 1)
                 break
@@ -1488,6 +1506,7 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
         # packet = bytearray.fromhex("06 4C 45 44 4F 46 46 00 00 00 00 00 00 00 00 00")
         packet = COMMAND_BYTES[self._command_type]["turn_off_bytes"]
         await self._write_turn(packet)
+        self.halt_garland()
         self._set_state(False, "command")
 
     @retry_bluetooth_connection_error
@@ -1630,6 +1649,7 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
 
     async def stop(self) -> None:
         """Stop the LEDBLE."""
+        self.halt_garland()
         LOGGER.debug("%s: Stop", self.name)
         await self._execute_disconnect()
 

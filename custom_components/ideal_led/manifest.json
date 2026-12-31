@@ -49,14 +49,13 @@
     "http",
     "websocket_api"
   ],
-  "documentation": "https://github.com/8none1/idealLED/",
+  "documentation": "https://github.com/astirlizzz/idealLED/",
   "integration_type": "device",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/8none1/idealLED/issues",
   "requirements": [
     "bleak-retry-connector>=1.17.1",
     "bleak>=0.17.0",
     "bluetooth-sensor-state-data>=1.5.0"
   ],
-  "version": "0.2.2b3"
+  "version": "0.3.0"
 }
