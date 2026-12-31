@@ -3,7 +3,7 @@ from typing import Any, Optional, Tuple
 
 from .idealled import IDEALLEDInstance
 from .garland import CHASE, PRESETS, STREAMED
-from .const import DOMAIN, STYLES_TYPE2
+from .const import CONF_DETECT_POWER, DEFAULT_DETECT_POWER, DOMAIN, STYLES_TYPE2
 from .vol_compat import vol
 
 from homeassistant.const import CONF_MAC
@@ -245,7 +245,10 @@ class IDEALLEDLight(LightEntity, RestoreEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         # "command", "power" (lit up when power came back), "restored" or None
-        attributes = {"state_source": self._instance.state_source}
+        attributes = {
+            "state_source": self._instance.state_source,
+            "ble_signal_lost": self._instance._power_lost,
+        }
         if self._instance.supports_gallery:
             show = self._instance.gallery_show
             attributes |= {
@@ -424,6 +427,8 @@ class IDEALLEDLight(LightEntity, RestoreEntity):
     def extra_restore_state_data(self) -> RestoredExtraData:
         # The controller keeps being part of a longer strip (strip_device.py)
         data = {"joined": self._instance._joined}
+        if self._instance._heard_by:
+            data["scanner"] = self._instance._heard_by
         if self._instance.effect in PRESETS:
             data.update(garland=self._instance.effect, level=self._instance.brightness)
         return RestoredExtraData(data)
@@ -438,9 +443,14 @@ class IDEALLEDLight(LightEntity, RestoreEntity):
         last = await self.async_get_last_state()
         if last is None or instance.state_source is not None:
             return
+        extra = await self.async_get_last_extra_data()
+        saved = extra.as_dict() if extra else {}
+        if instance.options_snapshot.get(CONF_DETECT_POWER, DEFAULT_DETECT_POWER):
+            instance.restore_presence(
+                saved.get("scanner"),
+                last.state == "unknown" and last.attributes.get("ble_signal_lost") is True,
+            )
         if instance.supports_strip and last.state in ("on", "off"):
-            extra = await self.async_get_last_extra_data()
-            saved = extra.as_dict() if extra else {}
             preset = saved.get("garland")
             if preset in PRESETS:
                 instance._effect = preset

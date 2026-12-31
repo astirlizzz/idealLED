@@ -292,6 +292,7 @@ The lights have no "are you on?" command, and their adverts are the same on and 
 What this changes for lights that already work:
 
 - **A light switched off at the wall becomes `unknown`** after 2 minutes, not `off`, and `on` when the power is back.  A condition such as `is_state('light.tree', 'off')` does not match `unknown`, so use `not is_state('light.tree', 'on')` where that matters.  Automations that trigger on the light turning on also run when the power comes back; check `state_source` to tell the two apart.
+- Dashboards can hide the strand while `ble_signal_lost` is true. This flag survives a restart and clears when the light is heard again or accepts a command. Switching the light off in Home Assistant or missing a command acknowledgement does not set the flag.
 - **To turn this off**, clear **Work out power cuts from the light's silence** in the light's options.  Do that for a light that is often out of Bluetooth range: being out of range looks the same as having no power.
 - Silence only counts while the adapter or proxy that last heard the light is working, that is, it still hears other devices.  So a restarting proxy changes nothing, but a power cut is also missed when the proxy loses power with the light, or when it hears no other Bluetooth device.
 - **TYPE1 lights are `assumed_state`**, because they answer nothing to on and off.  Dashboards show separate on and off buttons for them instead of a switch.

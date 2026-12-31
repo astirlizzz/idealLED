@@ -912,6 +912,17 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin, GarlandMixin):
         if self.advert_device_type is None:
             self.refresh_advert()
 
+    def restore_presence(self, scanner: str | None, lost: bool) -> None:
+        """Keep a known absence and restart the silence timer on a fresh clock."""
+        if self._last_heard is not None:
+            return
+        if scanner or lost:
+            self._heard_by = scanner
+            self._last_heard = monotonic_time_coarse()
+        if lost:
+            self._power_lost = True
+            self._set_state(None, None)
+
     @hass_callback
     def check_presence(self, _now=None) -> None:
         """Work out a power cut from the light's silence.

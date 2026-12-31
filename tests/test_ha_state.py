@@ -17,6 +17,8 @@ pytest.importorskip("homeassistant")
 pytest.importorskip("pytest_homeassistant_custom_component")
 
 from homeassistant.exceptions import HomeAssistantError  # noqa: E402
+from homeassistant.core import State  # noqa: E402
+from pytest_homeassistant_custom_component.common import mock_restore_cache_with_extra_data  # noqa: E402
 
 from custom_components.ideal_led import idealled  # noqa: E402
 
@@ -101,10 +103,12 @@ async def test_silent_then_heard_again_means_on(hass, heard):
         # Not silent for long enough: nothing is known to have changed
         _check(instance, heard, 1000 + idealled.POWER_LOST_AFTER - 1, 1000)
         assert hass.states.get(LIGHT).state == "off"
+        assert hass.states.get(LIGHT).attributes["ble_signal_lost"] is False
 
         # Silent: no power, or out of range
         _check(instance, heard, 1000 + idealled.POWER_LOST_AFTER + 1, 1000)
         assert hass.states.get(LIGHT).state == "unknown"
+        assert hass.states.get(LIGHT).attributes["ble_signal_lost"] is True
 
         # Heard again: it lit up when the power came back
         now = 1000 + idealled.POWER_LOST_AFTER + 60
@@ -112,6 +116,7 @@ async def test_silent_then_heard_again_means_on(hass, heard):
         state = hass.states.get(LIGHT)
         assert state.state == "on"
         assert state.attributes["state_source"] == "power"
+        assert state.attributes["ble_signal_lost"] is False
 
         await _call(hass, "turn_on")
         assert hass.states.get(LIGHT).attributes["state_source"] == "command"
@@ -130,6 +135,7 @@ async def test_dead_scanner_is_not_a_power_cut(hass, heard, quiet):
         for now in range(1030, 1301, 30):
             _check(instance, heard, now, 1000)
         assert hass.states.get(LIGHT).state == "off"
+        assert hass.states.get(LIGHT).attributes["ble_signal_lost"] is False
 
         # The scanner is back, and hears the light a little later
         heard.quiet = 1.0
@@ -141,6 +147,25 @@ async def test_dead_scanner_is_not_a_power_cut(hass, heard, quiet):
         # A power cut after that is still seen
         _check(instance, heard, 1360 + idealled.POWER_LOST_AFTER + 1, 1359)
         assert hass.states.get(LIGHT).state == "unknown"
+    finally:
+        _stop(patches)
+
+
+@pytest.mark.parametrize("lost,enabled", [(True, True), (False, True), (True, False)])
+async def test_presence_across_restart(hass, heard, lost, enabled):
+    last = State(LIGHT, "unknown" if lost else "off", {"ble_signal_lost": lost})
+    mock_restore_cache_with_extra_data(hass, [(last, {"scanner": PROXY})])
+    _, instance, patches = await _setup(hass, None, TurnLight(), options={"detect_power": enabled})
+    try:
+        state = hass.states.get(LIGHT)
+        assert state.attributes["ble_signal_lost"] is (lost and enabled)
+        assert state.state == ("unknown" if lost and enabled else "off")
+        if enabled:
+            _check(instance, heard, 1200, None)
+            assert hass.states.get(LIGHT).attributes["ble_signal_lost"] is True
+            _check(instance, heard, 1230, 1229)
+            assert hass.states.get(LIGHT).attributes["ble_signal_lost"] is False
+            assert hass.states.get(LIGHT).state == "on"
     finally:
         _stop(patches)
 
@@ -250,6 +275,7 @@ async def test_unconfirmed_turn_fails_and_state_is_unknown(hass):
             await _call(hass, "turn_off")
         assert len(fake.names()) == idealled.TURN_ATTEMPTS
         assert hass.states.get(LIGHT).state == "unknown"
+        assert hass.states.get(LIGHT).attributes["ble_signal_lost"] is False
     finally:
         _stop(patches)
 
